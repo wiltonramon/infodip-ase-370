@@ -1,8 +1,8 @@
-# INFODIP → Lançar ASE 370 (ELO22)
+# INFODIP - Lançar ASE 370
 
 Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no ELO22 a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
 
-**Versão:** 2.2.0 | **Autor:** Ramon Machado | **Licença:** MIT
+**Versão:** 2.3.3 | **Autor:** Ramon Machado | **Licença:** MIT
 
 ## Instalação
 
@@ -20,19 +20,24 @@ Também é possível utilizar o [arquivo JavaScript](infodip-ase-370.user.js) ou
 - Abre a tela de lançamento no ELO22 em uma nova aba.
 - Preenche o título, aciona **Adicionar** e **Continuar**, seleciona o ASE 370 e preenche a data da ocorrência e o complemento, quando houver.
 - Acompanha as atualizações AJAX do PrimeFaces e valida a disponibilidade dos controles antes de avançar.
-- Isola as operações por aba, permite retomar a automação após recarregamento e sinaliza eventuais falhas.
+- Isola as operações por aba e utiliza bloqueio de execução para o mesmo identificador quando o navegador oferece a API Web Locks.
+- Valida a associação dos dados da comunicação, a data da ocorrência e o título eleitoral exibido pelo ELO22 antes de prosseguir ou retomar uma operação.
+- Interrompe a automação diante de dados ambíguos, identidade não confirmada, falhas AJAX ou controles indisponíveis.
 
 **O script não executa a confirmação final do lançamento.** Confira os dados, a comunicação de origem e o histórico do eleitor antes de concluir manualmente o procedimento no ELO22.
 
 ## Requisitos e compatibilidade
 
 - Acesso autorizado aos sistemas INFODIP e ELO22 do TSE.
-- Navegador compatível com um gerenciador de scripts que disponibilize as APIs `GM_setValue`, `GM_getValue`, `GM_deleteValue` e `unsafeWindow`.
+- Navegador compatível com um gerenciador de scripts que disponibilize as APIs `GM_setValue`, `GM_getValue`, `GM_deleteValue`, `GM_listValues` e `unsafeWindow`.
 - O funcionamento depende da estrutura das páginas dos sistemas e pode exigir adaptações após mudanças de interface.
+- Se o ELO22 não exibir um título eleitoral identificável após Adicionar ou em uma retomada, a automação é interrompida para conferência manual. Isso evita prosseguir sem confirmar a identidade do eleitor.
 
 ## Privacidade e responsabilidade
 
 A automação transfere informações entre as abas usando o armazenamento do gerenciador de scripts. Não inclui serviço externo de envio dos dados eleitorais. Utilize apenas em ambiente autorizado e observe as normas institucionais e de proteção de dados aplicáveis. Não publique títulos eleitorais, documentos, dados pessoais ou capturas de telas reais em issues.
+
+As operações são descartadas após conclusão ou expiração. A validade é de uma hora a partir da criação; a limpeza de operações expiradas ocorre ao carregar o script. Os registros de progresso não incluem título eleitoral, data ou complemento.
 
 Este é um projeto independente, sem vínculo oficial com o TSE ou com o TRE.
 
@@ -44,6 +49,18 @@ Este é um projeto independente, sem vínculo oficial com o TSE ou com o TRE.
 | `infodip-ase-370.user.txt` | Cópia idêntica em texto para instalação manual |
 | `README.md` | Documentação |
 | `LICENSE` | Licença MIT |
+| `tests/automation.test.cjs` | Testes automatizados com DOM e dados fictícios |
+
+## Testes locais
+
+Os testes não acessam os sistemas reais e não exigem dependências externas. Execute com Node.js:
+
+```sh
+node --check infodip-ase-370.user.js
+node --test tests/automation.test.cjs
+```
+
+Antes de distribuir uma nova versão, verifique o comportamento em ambiente autorizado e mantenha a confirmação final sob responsabilidade do usuário.
 
 ## Sincronização com o Greasy Fork
 
@@ -55,10 +72,14 @@ https://raw.githubusercontent.com/wiltonramon/infodip-ase-370/main/infodip-ase-3
 
 Na administração do script no Greasy Fork, selecione a sincronização automática por URL ou por webhook, conforme a opção disponível. O webhook de push pode ser configurado nas opções do repositório GitHub com as informações apresentadas pelo Greasy Fork. Consulte a [documentação oficial](https://greasyfork.org/en/help/api).
 
-Ao atualizar o script, incremente o metadado `@version` nas duas cópias e mantenha os arquivos JS e TXT idênticos. Preserve o `@name` e o `@namespace` para manter a identidade da instalação.
+Ao atualizar o script, incremente o metadado `@version` nas duas cópias e mantenha os arquivos JS e TXT idênticos. Preserve o `@namespace` original. A partir da versão 2.3.0, o nome é **INFODIP - Lançar ASE 370**; verifique se o gerenciador atualiza a instalação existente em vez de manter duas cópias ativas.
 
 ## Histórico resumido
 
+- **2.3.3:** validação de consistência entre o código exibido e a opção nativa do seletor ASE, impedindo a conclusão quando os códigos divergem, sem alterar as esperas do fluxo normal.
+- **2.3.2:** redução das esperas redundantes no ELO22; avanço condicionado à resposta AJAX e ao estado confirmado dos elementos; preservação da espera de segurança no fallback sem eventos.
+- **2.3.1:** reconhecimento da coluna Inscrição da grade de eleitores do primeiro passo do ELO22 e retomada segura quando o eleitor correto já está adicionado.
+- **2.3.0:** novo nome; refatoração dos auxiliares de preenchimento e sincronização; validação de contexto e identidade; tratamento de falhas AJAX; limpeza de operações expiradas; testes automatizados.
 - **2.2.0:** transferência do complemento preenchido no INFODIP para o ELO22.
 - **2.1.1:** botão renomeado para Incluir ASE 370.
 - **2.1:** correção da sequência de eventos e confirmação das etapas.

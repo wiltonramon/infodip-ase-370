@@ -1,14 +1,15 @@
 // ==UserScript==
-// @name         INFODIP -> Lançar ASE (CAD-ELO)
+// @name         INFODIP - Lançar ASE 370
 // @namespace    ramon.tre-ce.automacao
-// @version      2.2.0
-// @description  Automatiza Extinção de Punibilidade do INFODIP para ASE 370 no CAD-ELO com transferência de complemento, máquina de estados, sincronização AJAX do PrimeFaces e proteção de etapa
+// @version      2.3.3
+// @description  Auxilia o lançamento do ASE 370 no ELO22 a partir de comunicações de Extinção de Punibilidade do INFODIP, com transferência de dados e conferência final pelo usuário.
 // @author       Ramon Machado
 // @match        https://infodip.tse.jus.br/infodip/comunicacao/*
 // @match        https://cad-elo.tse.jus.br/gestao-historico-eleitor/paginas/lancar-ase-online/lancar-ase1.xhtml*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        unsafeWindow
 // @run-at       document-idle
 // @license      MIT
@@ -25,26 +26,33 @@
     const CODIGO_ASE = '370';
     const TIPO_COMUNICACAO_ALVO = 'Extinção de Punibilidade';
 
-    // Pausa deliberada apenas para conferência visual antes do primeiro clique.
-    // Não é usada para sincronizar o AJAX.
-    const ATRASO_VISUAL_ANTES_DE_ADICIONAR_MS = 1500;
-
-    const TIMEOUT_ETAPA_MS = 20000;
-    const TIMEOUT_OPCAO_ASE_MS = 10000;
-    const TEMPO_ESTABILIDADE_AJAX_MS = 450;
-    const INTERVALO_FALLBACK_MS = 200;
+    const TEMPOS = Object.freeze({
+        ETAPA: 20000,
+        OPCAO_ASE: 10000,
+        ESTABILIDADE_AJAX: 150,
+        ESTABILIDADE_SEM_SINAL: 450,
+        POLLING_DOM: 200,
+        POLLING_AJAX: 50,
+        ESTABILIDADE_APOS_ACAO: 8000,
+        INICIALIZACAO: 3000,
+        DEBOUNCE_INFODIP: 200,
+        REAPLICAR_CAMPO: 150,
+        AVISO_SUCESSO: 8000,
+        VALIDADE_OPERACAO: 60 * 60 * 1000
+    });
 
     const PREFIXO_CHAVE_OPERACAO = 'ramon_ase_operacao_';
     const PARAMETRO_OPERACAO = 'ramonAseOp';
 
     const ID_LINHA_DATA_INFODIP = 'row_form_processar_comunicacao_dataOcorrencia';
     const ID_CAMPO_COMPLEMENTO_INFODIP = 'complemento';
-    const ID_CAMPO_COMPLEMENTO_CADELO = 'form:rolagem:complementoLivre';
+    const ID_CAMPO_COMPLEMENTO_ELO22 = 'form:rolagem:complementoLivre';
     const ID_CAMPO_PROCESSO = 'formPasso1:processo';
-    const ID_CAMPO_DATA_CADELO = 'form:rolagem:dataOcorrencia_input';
+    const ID_TABELA_ELEITORES = 'formPasso1:tabelaEleitores';
+    const ID_CAMPO_DATA_ELO22 = 'form:rolagem:dataOcorrencia_input';
 
     const emInfodip = location.hostname === 'infodip.tse.jus.br';
-    const emCadElo = location.hostname === 'cad-elo.tse.jus.br';
+    const emElo22 = location.hostname === 'cad-elo.tse.jus.br';
 
     const ESTADOS = Object.freeze({
         INICIANDO: 'INICIANDO',
@@ -74,6 +82,30 @@
             .replace(/\s+/g, ' ')
             .trim()
             .toLowerCase();
+    }
+
+    function tituloValido(valor) {
+        return typeof valor === 'string' && /^\d{11,12}$/.test(valor);
+    }
+
+    function dataValida(valor) {
+        if (typeof valor !== 'string' || !/^\d{2}\/\d{2}\/\d{4}$/.test(valor)) return false;
+        const [dia, mes, ano] = valor.split('/').map(Number);
+        if (ano < 1 || mes < 1 || mes > 12 || dia < 1) return false;
+        const bissexto = ano % 4 === 0 && (ano % 100 !== 0 || ano % 400 === 0);
+        const dias = [31, bissexto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        return dia <= dias[mes - 1];
+    }
+
+    function idOperacaoValido(id) {
+        return typeof id === 'string' && /^[a-zA-Z0-9-]{8,100}$/.test(id);
+    }
+
+    function validarOperacao(operacao, agora = Date.now()) {
+        return Boolean(operacao && tituloValido(operacao.titulo) && dataValida(operacao.data) &&
+            (operacao.complemento == null || typeof operacao.complemento === 'string') &&
+            Number.isFinite(operacao.criadaEm) && operacao.criadaEm <= agora &&
+            agora - operacao.criadaEm < TEMPOS.VALIDADE_OPERACAO);
     }
 
     function gerarIdOperacao() {
@@ -108,117 +140,101 @@
         GM_setValue(chaveDaOperacao(idOperacao), JSON.stringify(operacao));
     }
 
-    function atualizarOperacao(idOperacao, alteracoes) {
-        const atual = lerOperacao(idOperacao);
-        if (!atual) return null;
-
-        const nova = {
-            ...atual,
-            ...alteracoes,
-            atualizadaEm: Date.now()
-        };
-
-        gravarOperacao(idOperacao, nova);
-        return nova;
+    function excluirOperacao(idOperacao) {
+        GM_deleteValue(chaveDaOperacao(idOperacao));
     }
+
+    function limparOperacoesExpiradas() {
+        if (typeof GM_listValues !== 'function') return;
+        try {
+            for (const chave of GM_listValues()) {
+                if (!chave.startsWith(PREFIXO_CHAVE_OPERACAO)) continue;
+                const id = chave.slice(PREFIXO_CHAVE_OPERACAO.length);
+                if (!idOperacaoValido(id) || !validarOperacao(lerOperacao(id))) GM_deleteValue(chave);
+            }
+        } catch (erro) {
+            console.warn('[INFODIP->ASE] Não foi possível limpar operações expiradas.', erro);
+        }
+    }
+
+    limparOperacoesExpiradas();
 
     // =================================================================
     // PARTE 1 — INFODIP
     // =================================================================
 
     if (emInfodip) {
-        const REGEX_TITULO = /T[ií]tulo\s+Eleitoral:?\s*([0-9]{11,12})/i;
+        const REGEX_TITULO = /T[ií]tulo\s+Eleitoral:?\s*([0-9]{11,12})(?!\d)/i;
         const tipoNormalizado = normalizarTexto(TIPO_COMUNICACAO_ALVO);
 
         function spanEhTipoAlvo(span) {
             return normalizarTexto(span && span.textContent) === tipoNormalizado;
         }
 
-        function contextoContemTipoAlvo(contexto) {
-            if (!contexto || typeof contexto.querySelectorAll !== 'function') return false;
-            return Array.from(contexto.querySelectorAll('span.fontBlackBold')).some(spanEhTipoAlvo);
+        function listarTitulos(contexto) {
+            return Array.from(contexto.querySelectorAll('span.fontBlack'))
+                .map((span) => ({ span, numero: (span.textContent || '').match(REGEX_TITULO)?.[1] }))
+                .filter(({ span }) => /T[ií]tulo\s+Eleitoral/i.test(span.textContent || ''));
         }
 
-        function contextoContemDataOcorrencia(contexto) {
-            if (!contexto || typeof contexto.querySelector !== 'function') return false;
-            return Boolean(contexto.querySelector(`[id="${ID_LINHA_DATA_INFODIP}"]`));
-        }
-
-        function encontrarTodosTitulosNaoTratados() {
-            const encontrados = [];
-
-            document.querySelectorAll('span.fontBlack').forEach((span) => {
-                if (span.dataset.ramonAseProcessado) return;
-
-                const match = (span.textContent || '').match(REGEX_TITULO);
-                if (match) encontrados.push({ span, numero: match[1] });
-            });
-
-            return encontrados;
-        }
-
-        // Procura o menor ancestral que una título, tipo da comunicação e data.
-        // O fallback global só é aceito quando houver uma única associação possível.
+        // Mantém título, tipo, data e complemento no mesmo contexto. Não amplia
+        // a busca depois de encontrar outra associação possível.
         function encontrarContextoDaComunicacao(spanTitulo) {
             let atual = spanTitulo.parentElement;
-            let primeiroComTipo = null;
+            let candidato = null;
+            let candidatoComData = false;
 
             while (atual && atual !== document.documentElement) {
-                if (contextoContemTipoAlvo(atual)) {
-                    if (!primeiroComTipo) primeiroComTipo = atual;
-                    if (contextoContemDataOcorrencia(atual)) return atual;
+                const titulos = listarTitulos(atual);
+                const tipos = Array.from(atual.querySelectorAll('span.fontBlackBold')).filter(spanEhTipoAlvo);
+                const linhasData = atual.querySelectorAll(`[id="${ID_LINHA_DATA_INFODIP}"]`);
+                const camposComplemento = atual.querySelectorAll(`[id="${ID_CAMPO_COMPLEMENTO_INFODIP}"]`);
+
+                if (titulos.length !== 1 || titulos[0].span !== spanTitulo || !tituloValido(titulos[0].numero) ||
+                    tipos.length > 1 || linhasData.length > 1 || camposComplemento.length > 1) break;
+
+                if (tipos.length === 1) {
+                    if (linhasData.length === 1) {
+                        if (!candidatoComData) {
+                            candidato = atual;
+                            candidatoComData = true;
+                        }
+                        if (camposComplemento.length === 1) return atual;
+                    } else if (!candidato) {
+                        candidato = atual;
+                    }
                 }
 
                 if (atual === document.body) break;
                 atual = atual.parentElement;
             }
 
-            if (primeiroComTipo && primeiroComTipo !== document.body) {
-                return primeiroComTipo;
-            }
-
-            const titulosNaPagina = Array.from(document.querySelectorAll('span.fontBlack'))
-                .filter((span) => REGEX_TITULO.test(span.textContent || ''));
-
-            const tiposNaPagina = Array.from(document.querySelectorAll('span.fontBlackBold'))
-                .filter(spanEhTipoAlvo);
-
-            if (titulosNaPagina.length === 1 && tiposNaPagina.length === 1) {
-                return document.body;
-            }
-
-            return null;
+            return candidato;
         }
 
         function extrairDataOcorrencia(contexto) {
             if (!contexto || typeof contexto.querySelectorAll !== 'function') return null;
 
             const linhas = contexto.querySelectorAll(`[id="${ID_LINHA_DATA_INFODIP}"]`);
-            for (const linha of linhas) {
-                const celulas = linha.querySelectorAll('td');
-                if (celulas.length < 2) continue;
-
-                const texto = (celulas[1].textContent || '').trim();
-                if (/^\d{2}\/\d{2}\/\d{4}$/.test(texto)) return texto;
-            }
-
-            return null;
+            if (linhas.length !== 1) return null;
+            const celulas = linhas[0].querySelectorAll('td');
+            const texto = (celulas[1]?.textContent || '').trim();
+            return dataValida(texto) ? texto : null;
         }
 
-        function salvarNovaOperacao(numero, data, complemento) {
+        function extrairDadosDaComunicacao(spanTitulo) {
+            const contexto = encontrarContextoDaComunicacao(spanTitulo);
+            if (!contexto) return null;
+            const titulo = (spanTitulo.textContent || '').match(REGEX_TITULO)?.[1];
+            const data = extrairDataOcorrencia(contexto);
+            const campo = contexto.querySelector(`[id="${ID_CAMPO_COMPLEMENTO_INFODIP}"]`);
+            const complemento = typeof campo?.value === 'string' ? campo.value : '';
+            return { titulo, data, complemento: complemento.trim() ? complemento : null };
+        }
+
+        function salvarNovaOperacao(dados) {
             const id = gerarIdOperacao();
-            const agora = Date.now();
-
-            gravarOperacao(id, {
-                titulo: String(numero),
-                data: data || null,
-                complemento: complemento || null,
-                estado: ESTADOS.INICIANDO,
-                criadaEm: agora,
-                atualizadaEm: agora,
-                erro: null
-            });
-
+            gravarOperacao(id, { ...dados, criadaEm: Date.now() });
             return id;
         }
 
@@ -230,11 +246,12 @@
             return url.toString();
         }
 
-        function criarBotaoInline(numero, contexto) {
+        function criarBotaoInline(spanTitulo) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = 'Incluir ASE 370';
-            btn.title = 'Copiar título eleitoral (' + numero + ') e abrir Lançar ASE no CAD-ELO';
+            btn.title = 'Abrir Lançar ASE no ELO22';
+            btn.dataset.ramonAseBotao = '1';
 
             Object.assign(btn.style, {
                 marginLeft: '8px',
@@ -253,36 +270,23 @@
                 ev.preventDefault();
                 ev.stopPropagation();
 
-                const data = extrairDataOcorrencia(contexto);
-                // Lê no momento do clique, incluindo alterações feitas pelo usuário.
-                const campoComplemento = document.getElementById(ID_CAMPO_COMPLEMENTO_INFODIP);
-                const complemento = campoComplemento ? campoComplemento.value : '';
-                const idOperacao = salvarNovaOperacao(
-                    numero, data, complemento.trim() ? complemento : null
-                );
-                const urlDestino = montarUrlDaOperacao(idOperacao);
-
-                console.log(
-                    '[INFODIP->ASE] Operação criada:',
-                    idOperacao,
-                    '| Título:',
-                    numero,
-                    '| Data:',
-                    data || 'não encontrada'
-                );
-
-                const novaAba = window.open(urlDestino, '_blank');
-
-                if (!novaAba) {
-                    GM_deleteValue(chaveDaOperacao(idOperacao));
-                    console.warn('[INFODIP->ASE] Nova aba bloqueada. Operação cancelada.');
-                    return;
-                }
-
+                let idOperacao = null;
                 try {
-                    novaAba.opener = null;
-                } catch (_) {
-                    // Sem impacto funcional.
+                    // Revalida os dados no clique, inclusive após renderizações AJAX.
+                    const dados = extrairDadosDaComunicacao(spanTitulo);
+                    if (!spanTitulo.isConnected || !dados || !tituloValido(dados.titulo) || !dataValida(dados.data)) {
+                        window.alert('Não foi possível confirmar a comunicação e a data da ocorrência. Confira os dados no INFODIP.');
+                        return;
+                    }
+                    idOperacao = salvarNovaOperacao(dados);
+                    const novaAba = window.open(montarUrlDaOperacao(idOperacao), '_blank');
+                    if (!novaAba) throw new Error('Nova aba bloqueada.');
+                    try { novaAba.opener = null; } catch (_) { /* Sem impacto funcional. */ }
+                    console.log('[INFODIP->ASE] Operação criada.');
+                } catch (erro) {
+                    if (idOperacao) excluirOperacao(idOperacao);
+                    console.warn('[INFODIP->ASE] Não foi possível abrir a operação.', erro);
+                    window.alert('Não foi possível abrir o ELO22. Verifique se a abertura de novas abas está permitida.');
                 }
             });
 
@@ -290,47 +294,52 @@
         }
 
         function inserirBotoes() {
-            encontrarTodosTitulosNaoTratados().forEach(({ span, numero }) => {
-                const contexto = encontrarContextoDaComunicacao(span);
-                if (!contexto || !contextoContemTipoAlvo(contexto)) return;
-
-                span.dataset.ramonAseProcessado = '1';
-                span.insertAdjacentElement('afterend', criarBotaoInline(numero, contexto));
+            const titulos = listarTitulos(document);
+            const validos = new Set(titulos.filter(({ span }) => encontrarContextoDaComunicacao(span)).map(({ span }) => span));
+            document.querySelectorAll('[data-ramon-ase-botao]').forEach((botao) => {
+                if (!validos.has(botao.previousElementSibling)) botao.remove();
+            });
+            validos.forEach((span) => {
+                if (span.nextElementSibling?.dataset.ramonAseBotao === '1') return;
+                span.insertAdjacentElement('afterend', criarBotaoInline(span));
             });
         }
 
         inserirBotoes();
 
         let debounceTimer = null;
-        const observer = new MutationObserver(() => {
+        const observer = new MutationObserver((mutacoes) => {
+            // A inserção do próprio botão não precisa iniciar outra varredura.
+            if (mutacoes?.length && mutacoes.every((m) => m.type === 'childList' &&
+                !m.removedNodes.length && m.addedNodes.length > 0 &&
+                Array.from(m.addedNodes).every((n) => n.dataset?.ramonAseBotao === '1'))) return;
             clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(inserirBotoes, 200);
+            debounceTimer = setTimeout(inserirBotoes, TEMPOS.DEBOUNCE_INFODIP);
         });
 
         observer.observe(document.documentElement, {
             childList: true,
-            subtree: true
+            subtree: true,
+            characterData: true
         });
+
+        window.addEventListener('beforeunload', () => {
+            clearTimeout(debounceTimer);
+            observer.disconnect();
+        }, { once: true });
     }
 
     // =================================================================
-    // PARTE 2 — CAD-ELO
+    // PARTE 2 — ELO22
     // =================================================================
 
-    if (emCadElo) {
+    if (emElo22) {
         function obterIdOperacaoDaUrl() {
             const hash = location.hash.replace(/^#/, '');
             if (!hash) return null;
 
             const parametros = new URLSearchParams(hash);
             return parametros.get(PARAMETRO_OPERACAO);
-        }
-
-        function validarOperacao(operacao) {
-            if (!operacao || !/^\d{11,12}$/.test(String(operacao.titulo || ''))) return false;
-            if (operacao.data && !/^\d{2}\/\d{2}\/\d{4}$/.test(String(operacao.data))) return false;
-            if (operacao.complemento != null && typeof operacao.complemento !== 'string') return false;
-            return true;
         }
 
         function removerParametroDaUrl() {
@@ -343,17 +352,18 @@
         }
 
         const idOperacao = obterIdOperacaoDaUrl();
-        if (!idOperacao) return;
+        if (!idOperacaoValido(idOperacao)) return;
 
-        let operacao = lerOperacao(idOperacao);
+        const operacao = lerOperacao(idOperacao);
         if (!validarOperacao(operacao)) {
-            GM_deleteValue(chaveDaOperacao(idOperacao));
+            excluirOperacao(idOperacao);
             console.warn('[INFODIP->ASE] Operação inexistente ou inválida. Automação cancelada.');
+            removerParametroDaUrl();
+            const aviso = criarIndicador();
+            aviso.atualizar('⚠ Operação inexistente, inválida ou expirada. Abra novamente pelo INFODIP.', 'erro');
+            aviso.removerDepois(TEMPOS.AVISO_SUCESSO);
             return;
         }
-
-        operacao.titulo = String(operacao.titulo);
-        operacao.data = operacao.data ? String(operacao.data) : null;
 
         // -------------------------------------------------------------
         // INDICADOR VISUAL
@@ -384,7 +394,7 @@
             });
 
             const titulo = document.createElement('div');
-            titulo.textContent = 'INFODIP → ASE';
+            titulo.textContent = 'INFODIP - Lançar ASE 370';
             Object.assign(titulo.style, {
                 fontWeight: '700',
                 marginBottom: '5px'
@@ -412,33 +422,25 @@
         }
 
         const indicador = criarIndicador();
+        let falhaRegistrada = false;
 
         function transicionar(estado, mensagem) {
-            operacao = atualizarOperacao(idOperacao, {
-                estado,
-                erro: estado === ESTADOS.ERRO ? (mensagem || 'Erro não especificado') : null
-            }) || operacao;
-
             if (mensagem) indicador.atualizar(mensagem, estado === ESTADOS.ERRO ? 'erro' : 'normal');
             console.log('[INFODIP->ASE]', estado, mensagem || '');
         }
 
         function concluirOperacao() {
-            atualizarOperacao(idOperacao, {
-                estado: ESTADOS.CONCLUIDO,
-                erro: null,
-                concluidaEm: Date.now()
-            });
-
             indicador.atualizar('✓ Automação concluída. Confira os dados antes de finalizar o lançamento.', 'sucesso');
-            console.log('[INFODIP->ASE] Operação concluída:', idOperacao);
+            console.log('[INFODIP->ASE]', ESTADOS.CONCLUIDO);
 
-            GM_deleteValue(chaveDaOperacao(idOperacao));
+            excluirOperacao(idOperacao);
             removerParametroDaUrl();
-            indicador.removerDepois(8000);
+            indicador.removerDepois(TEMPOS.AVISO_SUCESSO);
         }
 
         function falhar(mensagem, erro) {
+            if (falhaRegistrada) return;
+            falhaRegistrada = true;
             transicionar(ESTADOS.ERRO, '⚠ ' + mensagem);
             if (erro) console.error('[INFODIP->ASE]', mensagem, erro);
             else console.warn('[INFODIP->ASE]', mensagem);
@@ -453,24 +455,23 @@
             const ouvintes = new Set();
             const namespace = '.ramonAse_' + idOperacao.replace(/[^a-zA-Z0-9]/g, '');
             let sequencia = 0;
-            let ultimaAtividadeEm = 0;
+            let ultimaFalha = 0;
+            let ultimaConclusao = 0;
+            let ociosoDesde = null;
             let disponivel = false;
             let jq = null;
 
-            function sinalizar(tipo, detalhes) {
+            function sinalizar(falha = false, conclusao = false) {
                 sequencia += 1;
-                ultimaAtividadeEm = Date.now();
-
-                const evento = {
-                    tipo,
-                    sequencia,
-                    em: ultimaAtividadeEm,
-                    detalhes: detalhes || null
-                };
+                // Qualquer novo evento reinicia apenas a estabilidade real
+                // da fila, não o temporizador de cada etapa do fluxo.
+                ociosoDesde = null;
+                if (falha) ultimaFalha = sequencia;
+                if (conclusao) ultimaConclusao = sequencia;
 
                 ouvintes.forEach((fn) => {
                     try {
-                        fn(evento);
+                        fn();
                     } catch (erro) {
                         console.warn('[INFODIP->ASE] Erro em ouvinte AJAX:', erro);
                     }
@@ -483,27 +484,15 @@
                 if (jq && typeof jq === 'function') {
                     const doc = jq(pagina.document);
 
-                    doc.on('pfAjaxStart' + namespace, (_ev, xhr, settings) => {
-                        sinalizar('pfAjaxStart', { xhr, settings });
-                    });
-                    doc.on('pfAjaxSuccess' + namespace, (_ev, xhr, settings) => {
-                        sinalizar('pfAjaxSuccess', { xhr, settings });
-                    });
-                    doc.on('pfAjaxError' + namespace, (_ev, xhr, settings, error) => {
-                        sinalizar('pfAjaxError', { xhr, settings, error });
-                    });
-                    doc.on('pfAjaxComplete' + namespace, (_ev, xhr, settings) => {
-                        sinalizar('pfAjaxComplete', { xhr, settings });
-                    });
-
-                    // Fallback para versões/telas que façam AJAX via jQuery sem
-                    // emitir o evento global específico do PrimeFaces.
-                    doc.on('ajaxComplete' + namespace, (_ev, xhr, settings) => {
-                        sinalizar('ajaxComplete', { xhr, settings });
-                    });
-                    doc.on('ajaxStop' + namespace, () => {
-                        sinalizar('ajaxStop');
-                    });
+                    for (const evento of ['pfAjaxStart', 'pfAjaxSuccess', 'ajaxStart']) {
+                        doc.on(evento + namespace, () => sinalizar());
+                    }
+                    for (const evento of ['pfAjaxComplete', 'ajaxComplete', 'ajaxStop']) {
+                        doc.on(evento + namespace, () => sinalizar(false, true));
+                    }
+                    for (const evento of ['pfAjaxError', 'ajaxError']) {
+                        doc.on(evento + namespace, () => sinalizar(true));
+                    }
 
                     disponivel = true;
                 }
@@ -526,7 +515,7 @@
             }
 
             function isIdle() {
-                return filaPrimeFacesVazia();
+                return filaPrimeFacesVazia() && !(jq && typeof jq.active === 'number' && jq.active > 0);
             }
 
             function onSignal(fn) {
@@ -535,9 +524,17 @@
             }
 
             function snapshot() {
+                const instante = performance.now();
+                const ocioso = isIdle();
+                if (!ocioso) ociosoDesde = null;
+                else if (ociosoDesde === null) ociosoDesde = instante;
                 return {
                     sequencia,
-                    ultimaAtividadeEm
+                    ultimaFalha,
+                    ultimaConclusao,
+                    ocioso,
+                    ociosoDesde,
+                    instante
                 };
             }
 
@@ -593,22 +590,39 @@
         }
 
         function elementoHabilitado(elemento) {
-            if (!elemento) return false;
+            if (!elemento || !elemento.isConnected) return false;
             if (elemento.disabled) return false;
             if (elemento.getAttribute('aria-disabled') === 'true') return false;
             if (elemento.classList && elemento.classList.contains('ui-state-disabled')) return false;
+            if (elemento.closest('[aria-disabled="true"], .ui-state-disabled, fieldset[disabled]')) return false;
             return true;
         }
 
+        function elementoUtilizavel(elemento) {
+            return elementoVisivel(elemento) && elementoHabilitado(elemento);
+        }
+
+        function encontrarCampo(id) {
+            const campo = document.getElementById(id);
+            return elementoUtilizavel(campo) && !campo.readOnly ? campo : null;
+        }
+
         function definirValorNativo(campo, valor) {
-            const descritor = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+            const classes = {
+                INPUT: window.HTMLInputElement,
+                TEXTAREA: window.HTMLTextAreaElement,
+                SELECT: window.HTMLSelectElement
+            };
+            const classe = classes[campo.tagName];
+            const descritor = classe && Object.getOwnPropertyDescriptor(classe.prototype, 'value');
             const setter = descritor && descritor.set;
 
             if (setter) setter.call(campo, valor);
             else campo.value = valor;
 
             campo.dispatchEvent(new Event('input', { bubbles: true }));
-            campo.dispatchEvent(new Event('keyup', { bubbles: true }));
+            // Mantém a compatibilidade com os listeners existentes de JSF/PrimeFaces.
+            campo.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
             campo.dispatchEvent(new Event('change', { bubbles: true }));
         }
 
@@ -618,7 +632,7 @@
         // 3) MutationObserver;
         // 4) polling leve como último fallback.
         function aguardarCondicao(testar, opcoes = {}) {
-            const timeoutMs = opcoes.timeoutMs || TIMEOUT_ETAPA_MS;
+            const timeoutMs = opcoes.timeoutMs ?? TEMPOS.ETAPA;
 
             return new Promise((resolve) => {
                 let encerrado = false;
@@ -663,103 +677,62 @@
                     attributeFilter: ['class', 'style', 'disabled', 'aria-disabled', 'value']
                 });
 
-                pollTimer = setInterval(tentar, INTERVALO_FALLBACK_MS);
+                pollTimer = setInterval(tentar, TEMPOS.POLLING_DOM);
                 timeoutTimer = setTimeout(() => finalizar(null), timeoutMs);
 
                 tentar();
             });
         }
 
-        async function aguardarEstabilidadeAjax(timeoutMs = TIMEOUT_ETAPA_MS) {
-            const inicio = Date.now();
-            let ultimoSnapshot = monitorAjax.snapshot();
-            let estavelDesde = Date.now();
+        // Uma única espera por estado estável e pela condição observável do DOM.
+        // Com resposta AJAX confirmada, usa uma janela curta. Sem eventos,
+        // preserva a janela de 450 ms da v2.2.0, sem espera adicional por sinal.
+        async function aguardarEstabilidadeAjax(timeoutMs = TEMPOS.ETAPA, marcoAcao = null, confirmar = () => true) {
+            const inicial = monitorAjax.snapshot();
+            const referencia = marcoAcao || inicial;
+            const limite = inicial.instante + timeoutMs;
 
-            while (Date.now() - inicio < timeoutMs) {
+            while (performance.now() < limite) {
                 const atual = monitorAjax.snapshot();
-                const filaVazia = monitorAjax.isIdle();
+                if (atual.ultimaFalha > referencia.sequencia) return false;
 
-                if (atual.sequencia !== ultimoSnapshot.sequencia) {
-                    ultimoSnapshot = atual;
-                    estavelDesde = Date.now();
+                if (atual.ocioso) {
+                    const janela = marcoAcao && atual.ultimaConclusao <= referencia.sequencia
+                        ? TEMPOS.ESTABILIDADE_SEM_SINAL : TEMPOS.ESTABILIDADE_AJAX;
+                    const desde = marcoAcao
+                        ? Math.max(atual.ociosoDesde, marcoAcao.instante) : atual.ociosoDesde;
+                    if (atual.instante - desde >= janela && confirmar(atual)) return true;
                 }
-
-                // Se ainda houver requisição agendada ou XHR em andamento,
-                // a janela de estabilidade só começa depois que a fila esvaziar.
-                if (!filaVazia) {
-                    estavelDesde = Date.now();
-                }
-
-                if (
-                    filaVazia &&
-                    Date.now() - estavelDesde >= TEMPO_ESTABILIDADE_AJAX_MS
-                ) {
-                    return true;
-                }
-
-                await esperar(100);
+                await esperar(TEMPOS.POLLING_AJAX);
             }
-
-            return monitorAjax.isIdle();
-        }
-
-        // Depois de uma ação que pode disparar AJAX, aguarda primeiro
-        // algum sinal real de atividade. Se os eventos do PrimeFaces não
-        // estiverem acessíveis nessa tela, cai para uma pequena espera e para
-        // a verificação de estabilidade já existente.
-        async function aguardarAjaxAposAcao(marcoSequencia, timeoutAtividadeMs = 1800) {
-            const inicio = Date.now();
-            let houveAtividade = false;
-
-            while (Date.now() - inicio < timeoutAtividadeMs) {
-                const atual = monitorAjax.snapshot();
-
-                if (atual.sequencia > marcoSequencia || !monitorAjax.isIdle()) {
-                    houveAtividade = true;
-                    break;
-                }
-
-                await esperar(75);
-            }
-
-            if (!houveAtividade) {
-                // Fallback para telas/versões em que o evento AJAX global não
-                // chega ao userscript. Não usamos esse tempo para concluir a
-                // etapa, apenas para dar oportunidade ao DOM de reagir.
-                await esperar(250);
-            }
-
-            return aguardarEstabilidadeAjax(8000);
+            return false;
         }
 
         function encontrarBotaoPorTexto(texto, raiz = document) {
             const spans = raiz.querySelectorAll('span.ui-button-text');
+            const encontrados = new Set();
 
             for (const span of spans) {
                 if ((span.textContent || '').trim() !== texto) continue;
 
                 const clicavel = span.closest('button, a, [role="button"]') || span.parentElement;
-                if (elementoVisivel(clicavel) && elementoHabilitado(clicavel)) {
-                    return clicavel;
+                if (elementoUtilizavel(clicavel)) {
+                    encontrados.add(clicavel);
                 }
             }
 
-            return null;
+            return encontrados.size === 1 ? [...encontrados][0] : null;
         }
 
         function encontrarCampoProcesso() {
-            const campo = document.getElementById(ID_CAMPO_PROCESSO);
-            return campo && elementoVisivel(campo) && elementoHabilitado(campo) ? campo : null;
+            return encontrarCampo(ID_CAMPO_PROCESSO);
         }
 
         function encontrarBotaoAdicionar() {
             const campo = encontrarCampoProcesso();
             const formulario = campo && campo.closest('form');
 
-            return (
-                (formulario && encontrarBotaoPorTexto('Adicionar', formulario)) ||
-                encontrarBotaoPorTexto('Adicionar')
-            );
+            return encontrarBotaoPorTexto('Adicionar', formulario || document);
         }
 
         function encontrarBotaoContinuar() {
@@ -767,73 +740,217 @@
         }
 
         function encontrarRotuloASE() {
-            const rotulos = document.querySelectorAll('label[id$=":ase_label"]');
-
-            for (const rotulo of rotulos) {
-                if (elementoVisivel(rotulo) && elementoHabilitado(rotulo)) return rotulo;
-            }
-
-            return null;
+            const rotulos = Array.from(document.querySelectorAll('label[id$=":ase_label"]')).filter(elementoUtilizavel);
+            return rotulos.length === 1 ? rotulos[0] : null;
         }
 
-        function obterPainelDoASE(rotulo) {
+        function obterParteDoASE(rotulo, sufixo) {
             if (!rotulo || !rotulo.id || !rotulo.id.endsWith('_label')) return null;
             const idBase = rotulo.id.slice(0, -'_label'.length);
-            return document.getElementById(idBase + '_panel');
+            return document.getElementById(idBase + sufixo);
         }
 
-        function obterInputDoASE(rotulo) {
-            if (!rotulo || !rotulo.id || !rotulo.id.endsWith('_label')) return null;
-            const idBase = rotulo.id.slice(0, -'_label'.length);
-            return document.getElementById(idBase + '_input');
-        }
-
-        function textoComecaComCodigoASE(texto, codigo) {
-            const normalizado = String(texto || '').trim();
-            return normalizado === codigo ||
-                normalizado.startsWith(codigo + ' -') ||
-                normalizado.startsWith(codigo + '-');
+        function extrairCodigoASE(texto) {
+            return String(texto || '').trim().match(/^(\d{3})(?:\s*[-–—]|$)/)?.[1] ?? null;
         }
 
         function aseEstaSelecionado(codigo, rotulo = encontrarRotuloASE()) {
             if (!rotulo) return false;
 
-            if (textoComecaComCodigoASE(rotulo.textContent, codigo)) return true;
+            const codigoRotulo = extrairCodigoASE(rotulo.textContent);
+            const input = obterParteDoASE(rotulo, '_input');
+            const valor = String(input?.value ?? '').trim();
+            const opcao = input?.tagName === 'SELECT' ? input.options?.[input.selectedIndex] : null;
+            const codigoOpcao = extrairCodigoASE(opcao?.textContent);
 
-            const input = obterInputDoASE(rotulo);
-            if (!input) return false;
-
-            if (String(input.value || '').trim() === codigo) return true;
-
-            if (input.tagName === 'SELECT') {
-                const option = input.options && input.options[input.selectedIndex];
-                if (option && textoComecaComCodigoASE(option.textContent, codigo)) return true;
-            }
-
-            return false;
+            // O valor interno pode ser um identificador do sistema, e não o
+            // código ASE. O texto da opção nativa é a evidência apropriada.
+            // Não aceita dois códigos expressamente informados e divergentes.
+            if ((codigoRotulo && codigoRotulo !== codigo) || (codigoOpcao && codigoOpcao !== codigo)) return false;
+            if (opcao && !codigoOpcao && !valor) return false;
+            return codigoRotulo === codigo || codigoOpcao === codigo || valor === codigo;
         }
 
         function encontrarOpcaoASE(codigo, rotulo) {
-            const painel = obterPainelDoASE(rotulo);
-            const raizes = painel ? [painel] : [document];
-
-            for (const raiz of raizes) {
-                const itens = raiz.querySelectorAll('li.ui-selectonemenu-item');
-
-                for (const li of itens) {
-                    if (!elementoVisivel(li) || !elementoHabilitado(li)) continue;
-
-                    const texto = (li.dataset.label || li.textContent || '').trim();
-                    if (textoComecaComCodigoASE(texto, codigo)) return li;
-                }
-            }
-
-            return null;
+            const painel = obterParteDoASE(rotulo, '_panel');
+            const itens = Array.from((painel || document).querySelectorAll('li.ui-selectonemenu-item'))
+                .filter((li) => elementoUtilizavel(li) && extrairCodigoASE(li.dataset.label || li.textContent) === codigo);
+            return itens.length === 1 ? itens[0] : null;
         }
 
         function encontrarCampoData() {
-            const campo = document.getElementById(ID_CAMPO_DATA_CADELO);
-            return campo && elementoVisivel(campo) && elementoHabilitado(campo) ? campo : null;
+            return encontrarCampo(ID_CAMPO_DATA_ELO22);
+        }
+
+        function encontrarCampoComplemento() {
+            return encontrarCampo(ID_CAMPO_COMPLEMENTO_ELO22);
+        }
+
+        // A identidade só é considerada confirmada a partir de título exibido
+        // fora do campo editável do passo inicial, associado a um rótulo.
+        function normalizarTituloExibido(texto) {
+            const valor = String(texto || '').trim();
+            if (!/^[\d\s.-]+$/.test(valor)) return null;
+            const numero = valor.replace(/[\s.-]/g, '');
+            return tituloValido(numero) ? numero : null;
+        }
+
+        function ehRotuloTitulo(texto) {
+            return ['titulo', 'titulo eleitoral', 'inscricao eleitoral'].includes(normalizarTexto(texto).replace(/\s*:\s*$/, ''));
+        }
+
+        // No passo 1 do ELO22, a grade de eleitores adicionados identifica
+        // o título pela coluna "Inscrição", não por "Título Eleitoral".
+        // Aceita esse rótulo somente na grade identificada pelo próprio ELO.
+        function lerTabelaEleitoresAdicionados() {
+            const grades = [];
+            for (const tabela of document.querySelectorAll('table')) {
+                if (!elementoVisivel(tabela)) continue;
+                const linhas = Array.from(tabela.rows || []);
+                const noComponente = tabela.id === ID_TABELA_ELEITORES ||
+                    Boolean(tabela.closest(`[id="${ID_TABELA_ELEITORES}"]`));
+
+                for (const linha of linhas) {
+                    const celulas = Array.from(linha.cells || []);
+                    const indice = celulas.findIndex((celula) => celula.tagName === 'TH' &&
+                        elementoVisivel(celula) &&
+                        (noComponente || celula.id.startsWith(ID_TABELA_ELEITORES + ':')) &&
+                        normalizarTexto(celula.innerText ?? celula.textContent) === 'inscricao');
+                    if (indice < 0) continue;
+
+                    const inscricoes = [];
+                    for (const registro of linhas) {
+                        const celula = registro.cells[indice];
+                        if (registro === linha || !elementoVisivel(registro) || celula?.tagName !== 'TD') continue;
+                        // Linhas de detalhes ou mensagens de lista vazia não têm
+                        // a coluna Inscrição na posição do cabeçalho.
+                        if (!elementoVisivel(celula)) continue;
+                        inscricoes.push(normalizarTituloExibido(celula.innerText ?? celula.textContent));
+                    }
+                    grades.push(inscricoes);
+                }
+            }
+
+            if (grades.length === 0) return null;
+            if (grades.length !== 1) return { ambigua: true, inscricoes: [] };
+            return { ambigua: false, inscricoes: grades[0] };
+        }
+
+        function eleitorUnicoNaTabela(tabela) {
+            return Boolean(tabela && !tabela.ambigua && tabela.inscricoes.length === 1 &&
+                tabela.inscricoes[0] === operacao.titulo);
+        }
+
+        function obterTitulosExibidos() {
+            const encontrados = new Set();
+            const adicionar = (texto) => {
+                const titulo = normalizarTituloExibido(texto);
+                if (titulo) encontrados.add(titulo);
+            };
+            const textoExibido = (elemento) => elementoVisivel(elemento) &&
+                !elemento.querySelector('input, textarea, select') ? (elemento.innerText ?? elemento.textContent) : '';
+
+            for (const elemento of document.querySelectorAll('span, label, td, dd, p')) {
+                const texto = String(textoExibido(elemento) || '').trim();
+                const match = texto.match(/^(?:T[ií]tulo(?:\s+Eleitoral)?|Inscri[çc][ãa]o\s+Eleitoral)\s*:?\s*([\d\s.-]+)$/i);
+                if (match) adicionar(match[1]);
+            }
+
+            for (const rotulo of document.querySelectorAll('dt, label')) {
+                if (!elementoVisivel(rotulo) || !ehRotuloTitulo(rotulo.innerText ?? rotulo.textContent)) continue;
+                const associado = rotulo.tagName === 'LABEL' && rotulo.getAttribute('for')
+                    ? document.getElementById(rotulo.getAttribute('for')) : rotulo.nextElementSibling;
+                if (!associado || !elementoVisivel(associado) || associado.id === ID_CAMPO_PROCESSO) continue;
+                if (associado.tagName === 'INPUT') {
+                    if (associado.readOnly) adicionar(associado.value);
+                } else if (['DD', 'SPAN', 'P', 'DIV'].includes(associado.tagName)) {
+                    adicionar(textoExibido(associado));
+                }
+            }
+
+            for (const linha of document.querySelectorAll('tr')) {
+                if (!elementoVisivel(linha)) continue;
+                const celulas = Array.from(linha.cells || []);
+                for (let i = 0; i + 1 < celulas.length; i += 1) {
+                    if (ehRotuloTitulo(textoExibido(celulas[i]))) adicionar(textoExibido(celulas[i + 1]));
+                }
+            }
+
+            for (const tabela of document.querySelectorAll('table')) {
+                if (!elementoVisivel(tabela)) continue;
+                const linhas = Array.from(tabela.rows || []);
+                // Coluna identificada explicitamente pelo cabeçalho da tabela.
+                const cabecalho = linhas.find((linha) => Array.from(linha.cells || []).some((celula) => celula.tagName === 'TH' && ehRotuloTitulo(textoExibido(celula))));
+                if (!cabecalho) continue;
+                const indice = Array.from(cabecalho.cells).findIndex((celula) => ehRotuloTitulo(textoExibido(celula)));
+                if (indice < 0) continue;
+                for (const linha of linhas) {
+                    if (linha !== cabecalho && linha.cells[indice]?.tagName === 'TD' && elementoVisivel(linha)) {
+                        adicionar(textoExibido(linha.cells[indice]));
+                    }
+                }
+            }
+
+            return encontrados;
+        }
+
+        function verificarIdentidadeDaTela() {
+            const titulos = obterTitulosExibidos();
+            const tabela = lerTabelaEleitoresAdicionados();
+            if (tabela?.ambigua || (tabela?.inscricoes.length && !eleitorUnicoNaTabela(tabela))) return 'INCOMPATIVEL';
+            if (eleitorUnicoNaTabela(tabela)) titulos.add(operacao.titulo);
+            if (titulos.size === 0) return 'DESCONHECIDA';
+            return titulos.size === 1 && titulos.has(operacao.titulo) ? 'CONFIRMADA' : 'INCOMPATIVEL';
+        }
+
+        let identidadeConfirmadaNestaExecucao = false;
+
+        function exigirIdentidadeDaTela(permitirAusente = false) {
+            const identidade = verificarIdentidadeDaTela();
+            if (identidade === 'CONFIRMADA') {
+                identidadeConfirmadaNestaExecucao = true;
+                return true;
+            }
+            if (identidade === 'DESCONHECIDA' && permitirAusente && identidadeConfirmadaNestaExecucao) return true;
+            falhar(identidade === 'INCOMPATIVEL'
+                ? 'O título exibido não corresponde unicamente à comunicação. Confira o eleitor.'
+                : 'Não foi possível confirmar o título eleitoral exibido pelo ELO22. Confira e prossiga manualmente.');
+            return false;
+        }
+
+        // Reutiliza a espera, a validação do limite e a confirmação após AJAX
+        // nos três campos; reaplica somente quando a página reconstrói o valor.
+        async function preencherCampoConfirmado(localizar, valor, normalizar = (v) => String(v ?? '')) {
+            const limite = performance.now() + TEMPOS.ETAPA;
+            const cabe = (campo) => !(campo.maxLength >= 0 && valor.length > campo.maxLength);
+
+            const campoInicial = await aguardarCondicao(localizar, { timeoutMs: TEMPOS.ETAPA });
+            if (!campoInicial || !cabe(campoInicial)) return false;
+
+            while (performance.now() < limite) {
+                const campo = localizar();
+                if (!campo) {
+                    await esperar(TEMPOS.REAPLICAR_CAMPO);
+                    continue;
+                }
+                if (!cabe(campo)) return false;
+                if (localizar !== encontrarCampoProcesso && !exigirIdentidadeDaTela(true)) return false;
+                const marco = monitorAjax.snapshot();
+                const mudou = normalizar(campo.value) !== valor;
+                if (mudou) definirValorNativo(campo, valor);
+
+                const restante = limite - performance.now();
+                if (restante <= 0) return false;
+                const estavel = await aguardarEstabilidadeAjax(
+                    Math.min(TEMPOS.ESTABILIDADE_APOS_ACAO, restante), mudou ? marco : null
+                );
+                if (!estavel || performance.now() >= limite) return false;
+
+                const final = localizar();
+                if (final && cabe(final) && normalizar(final.value) === valor) return true;
+                await esperar(TEMPOS.REAPLICAR_CAMPO);
+            }
+            return false;
         }
 
         // -------------------------------------------------------------
@@ -842,20 +959,7 @@
 
         async function garantirTituloPreenchido() {
             transicionar(ESTADOS.AGUARDANDO_PROCESSO, 'Aguardando campo do título eleitoral...');
-
-            const campo = await aguardarCondicao(encontrarCampoProcesso);
-            if (!campo) return false;
-
-            if (String(campo.value || '').trim() !== operacao.titulo) {
-                definirValorNativo(campo, operacao.titulo);
-            }
-
-            const confirmado = await aguardarCondicao(() => {
-                const atual = encontrarCampoProcesso();
-                return atual && String(atual.value || '').trim() === operacao.titulo ? atual : null;
-            }, { timeoutMs: 5000 });
-
-            if (!confirmado) return false;
+            if (!await preencherCampoConfirmado(encontrarCampoProcesso, operacao.titulo, (v) => String(v ?? '').trim())) return false;
 
             tituloConfirmadoNestaExecucao = true;
             transicionar(ESTADOS.PROCESSO_PREENCHIDO, '✓ Título eleitoral preenchido e confirmado.');
@@ -872,11 +976,7 @@
                 return null;
             }
 
-            const botao = await aguardarCondicao(encontrarBotaoAdicionar);
-            if (!botao) return null;
-
-            // Pausa visual mantida do fluxo anterior.
-            await esperar(ATRASO_VISUAL_ANTES_DE_ADICIONAR_MS);
+            if (!await aguardarEstabilidadeAjax(TEMPOS.ETAPA, null, () => Boolean(encontrarBotaoAdicionar()))) return null;
 
             // Confirma novamente o valor imediatamente antes do clique.
             const campoAtual = encontrarCampoProcesso();
@@ -885,13 +985,18 @@
                 return null;
             }
 
+            if (verificarIdentidadeDaTela() !== 'DESCONHECIDA') {
+                console.warn('[INFODIP->ASE] Já existe título exibido na página. Adicionar bloqueado para conferência.');
+                return null;
+            }
+
             const botaoAtual = encontrarBotaoAdicionar();
             if (!botaoAtual) return null;
 
-            const marcoAjax = monitorAjax.snapshot().sequencia;
+            const marcoAjax = monitorAjax.snapshot();
             botaoAtual.click();
             adicionarAcionadoNestaExecucao = true;
-            console.log('[INFODIP->ASE] Clique em Adicionar. Marco AJAX:', marcoAjax);
+            console.log('[INFODIP->ASE] Clique em Adicionar. Marco AJAX:', marcoAjax.sequencia);
 
             return marcoAjax;
         }
@@ -899,29 +1004,27 @@
         async function aguardarContinuar(marcoAjaxAdicionar) {
             transicionar(ESTADOS.AGUARDANDO_CONTINUAR, 'Aguardando resposta do ELO após Adicionar...');
 
-            await aguardarAjaxAposAcao(marcoAjaxAdicionar);
-
-            const botao = await aguardarCondicao(encontrarBotaoContinuar);
-            if (!botao) return null;
-
-            indicador.atualizar('✓ Eleitor adicionado.');
-            return encontrarBotaoContinuar() || botao;
+            // O botão pode estar presente antes de adicionar. Mesmo que a
+            // resposta AJAX tenha concluído, aguarda a atualização da lista.
+            const ok = await aguardarEstabilidadeAjax(TEMPOS.ESTABILIDADE_APOS_ACAO, marcoAjaxAdicionar,
+                () => Boolean(encontrarBotaoContinuar()) && verificarIdentidadeDaTela() !== 'DESCONHECIDA');
+            return ok ? encontrarBotaoContinuar() : null;
         }
 
         async function clicarContinuar(botaoRecebido) {
-            // Se o campo do processo ainda está na tela e esta execução não
-            // acionou "Adicionar", estamos no passo inicial. Nesse caso, um
-            // eventual botão "Continuar" não pode ser usado para inferir que
-            // a etapa do título já foi concluída.
-            if (encontrarCampoProcesso() && !adicionarAcionadoNestaExecucao) {
+            // O campo Inscrição continua presente depois de Adicionar. Em uma
+            // retomada, somente a grade do passo 1 pode comprovar que já existe
+            // exatamente um eleitor adicionado e que ele corresponde à operação.
+            if (encontrarCampoProcesso() && !adicionarAcionadoNestaExecucao &&
+                !eleitorUnicoNaTabela(lerTabelaEleitoresAdicionados())) {
                 console.warn('[INFODIP->ASE] Continuar bloqueado: passo inicial ainda está ativo.');
                 return null;
             }
 
             const botao = encontrarBotaoContinuar() || botaoRecebido;
-            if (!botao || !elementoVisivel(botao) || !elementoHabilitado(botao)) return null;
+            if (!elementoUtilizavel(botao)) return null;
 
-            const marcoAjax = monitorAjax.snapshot().sequencia;
+            const marcoAjax = monitorAjax.snapshot();
             botao.click();
             indicador.atualizar('Aguardando etapa do ASE...');
             return marcoAjax;
@@ -930,20 +1033,14 @@
         async function aguardarComboASE(marcoAjaxContinuar = null) {
             transicionar(ESTADOS.AGUARDANDO_ASE, 'Aguardando campo do ASE...');
 
-            if (marcoAjaxContinuar !== null) {
-                await aguardarAjaxAposAcao(marcoAjaxContinuar);
-            }
-
-            const rotulo = await aguardarCondicao(encontrarRotuloASE);
-            if (!rotulo) return null;
-
-            await aguardarEstabilidadeAjax(5000);
-            return encontrarRotuloASE() || rotulo;
+            const ok = await aguardarEstabilidadeAjax(TEMPOS.ETAPA, marcoAjaxContinuar,
+                () => Boolean(encontrarRotuloASE()));
+            return ok ? encontrarRotuloASE() : null;
         }
 
         async function selecionarASE(codigo, rotuloRecebido) {
-            let rotulo = encontrarRotuloASE() || rotuloRecebido;
-            if (!rotulo) return false;
+            const rotulo = encontrarRotuloASE() || rotuloRecebido;
+            if (!elementoUtilizavel(rotulo)) return false;
 
             if (aseEstaSelecionado(codigo, rotulo)) {
                 transicionar(ESTADOS.ASE_SELECIONADO, `✓ ASE ${codigo} já está selecionado.`);
@@ -956,109 +1053,39 @@
 
             const opcao = await aguardarCondicao(
                 () => encontrarOpcaoASE(codigo, encontrarRotuloASE() || rotulo),
-                { timeoutMs: TIMEOUT_OPCAO_ASE_MS }
+                { timeoutMs: TEMPOS.OPCAO_ASE }
             );
 
-            if (!opcao) return false;
+            if (!elementoUtilizavel(opcao)) return false;
+            if (!exigirIdentidadeDaTela(true)) return false;
 
+            const marco = monitorAjax.snapshot();
             opcao.click();
 
-            const confirmado = await aguardarCondicao(() => {
-                const atual = encontrarRotuloASE();
-                return atual && aseEstaSelecionado(codigo, atual) ? atual : null;
-            });
-
-            if (!confirmado) return false;
-
-            // Aqui a sincronização é feita pelo estado da interface + fila AJAX,
-            // e não por um atraso fixo de 2 segundos.
-            await aguardarEstabilidadeAjax(8000);
+            // A seleção e a estabilidade da fila são aguardadas em uma só etapa.
+            if (!await aguardarEstabilidadeAjax(TEMPOS.ETAPA, marco,
+                () => aseEstaSelecionado(codigo))) return false;
 
             transicionar(ESTADOS.ASE_SELECIONADO, `✓ ASE ${codigo} selecionado.`);
             return true;
         }
 
         async function preencherDataOcorrencia(valor) {
-            if (!valor) {
-                transicionar(ESTADOS.DATA_PREENCHIDA, 'Comunicação sem Data da Ocorrência. Etapa ignorada.');
-                return true;
-            }
-
+            if (!dataValida(valor)) return false;
             transicionar(ESTADOS.AGUARDANDO_DATA, 'Aguardando Data da Ocorrência...');
-
-            const campo = await aguardarCondicao(encontrarCampoData);
-            if (!campo) return false;
-
-            definirValorNativo(campo, valor);
-
-            // Se o change disparar outro AJAX e o PrimeFaces re-renderizar o
-            // input, reaplica o valor até a fila ficar estável.
-            const inicio = Date.now();
-
-            while (Date.now() - inicio < TIMEOUT_ETAPA_MS) {
-                const atual = encontrarCampoData();
-
-                if (atual && String(atual.value || '').trim() !== valor) {
-                    definirValorNativo(atual, valor);
-                }
-
-                const estavel = await aguardarEstabilidadeAjax(1800);
-                const final = encontrarCampoData();
-
-                if (
-                    estavel &&
-                    final &&
-                    String(final.value || '').trim() === valor
-                ) {
-                    transicionar(ESTADOS.DATA_PREENCHIDA, '✓ Data da Ocorrência preenchida.');
-                    return true;
-                }
-
-                await esperar(150);
-            }
-
-            return false;
+            if (!await preencherCampoConfirmado(encontrarCampoData, valor, (v) => String(v ?? '').trim())) return false;
+            transicionar(ESTADOS.DATA_PREENCHIDA, '✓ Data da Ocorrência preenchida.');
+            return true;
         }
 
         async function preencherComplemento(valor) {
-            // Operações antigas e complementos vazios mantêm o fluxo original.
-            // Não limpa nem altera o campo do ELO quando não há texto na origem.
+            // Não limpa nem altera o campo do ELO22 quando não há texto na origem.
             if (!valor || !valor.trim()) return true;
 
             transicionar(ESTADOS.AGUARDANDO_COMPLEMENTO, 'Aguardando campo de complemento...');
-
-            function encontrarCampoComplemento() {
-                const campo = document.getElementById(ID_CAMPO_COMPLEMENTO_CADELO);
-                return campo && elementoVisivel(campo) && elementoHabilitado(campo) && !campo.readOnly
-                    ? campo : null;
-            }
-
-            const campo = await aguardarCondicao(encontrarCampoComplemento);
-            if (!campo) return false;
-
-            // Evita cortar silenciosamente o conteúdo caso o limite seja alterado.
-            if (campo.maxLength >= 0 && valor.length > campo.maxLength) return false;
-
-            definirValorNativo(campo, valor);
-            const inicio = Date.now();
-
-            while (Date.now() - inicio < TIMEOUT_ETAPA_MS) {
-                const atual = encontrarCampoComplemento();
-                if (atual && atual.value !== valor) {
-                    definirValorNativo(atual, valor);
-                }
-
-                const estavel = await aguardarEstabilidadeAjax(1800);
-                const final = encontrarCampoComplemento();
-                if (estavel && final && final.value === valor) {
-                    transicionar(ESTADOS.COMPLEMENTO_PREENCHIDO, '✓ Complemento preenchido e confirmado.');
-                    return true;
-                }
-
-                await esperar(150);
-            }
-
-            return false;
+            if (!await preencherCampoConfirmado(encontrarCampoComplemento, valor)) return false;
+            transicionar(ESTADOS.COMPLEMENTO_PREENCHIDO, '✓ Complemento preenchido e confirmado.');
+            return true;
         }
 
         // Determina a etapa visível mais avançada. Isso permite recuperar uma
@@ -1066,17 +1093,16 @@
         // userscript terminar de inicializar.
         function detectarEtapaAtual() {
             // O ASE continua tendo prioridade por ser uma etapa posterior.
-            const rotuloASE = encontrarRotuloASE();
-            if (rotuloASE) {
-                return aseEstaSelecionado(CODIGO_ASE, rotuloASE)
-                    ? 'ASE_SELECIONADO'
-                    : 'ASE';
-            }
+            if (encontrarRotuloASE()) return 'ASE';
 
-            // CORREÇÃO v2.1: se o campo do processo/título está visível, esta
-            // é a etapa inicial, mesmo que exista também um botão "Continuar"
-            // visível na página. Na v2.0 a ordem inversa fazia o fluxo pular o
-            // preenchimento do título em algumas telas do CAD-ELO.
+            // Uma lista já preenchida tem prioridade sobre o campo Inscrição,
+            // que permanece editável. A identidade é conferida antes de avançar,
+            // inclusive quando a lista contém outro eleitor ou várias linhas.
+            const tabela = lerTabelaEleitoresAdicionados();
+            if (tabela?.ambigua || tabela?.inscricoes.length) return 'CONTINUAR';
+
+            // Sem eleitores comprovadamente listados, a presença do campo
+            // Inscrição caracteriza o passo inicial, ainda que Continuar esteja visível.
             const processo = encontrarCampoProcesso();
             if (processo) return 'PROCESSO';
 
@@ -1088,19 +1114,25 @@
 
         async function executarFluxo() {
             try {
-                transicionar(ESTADOS.INICIANDO, 'Identificando a etapa atual do CAD-ELO...');
+                transicionar(ESTADOS.INICIANDO, 'Identificando a etapa atual do ELO22...');
 
                 // Dá ao DOM a oportunidade de terminar o primeiro desenho.
-                await aguardarEstabilidadeAjax(3000);
+                if (!await aguardarEstabilidadeAjax(TEMPOS.INICIALIZACAO)) {
+                    falhar('A página não ficou estável. Recarregue ou confira o ELO22 manualmente.');
+                    return;
+                }
 
                 let etapa = detectarEtapaAtual();
 
                 if (etapa === 'DESCONHECIDA') {
-                    await aguardarCondicao(() => {
+                    etapa = await aguardarCondicao(() => {
                         const atual = detectarEtapaAtual();
                         return atual !== 'DESCONHECIDA' ? atual : null;
                     });
-                    etapa = detectarEtapaAtual();
+                    if (!etapa) {
+                        falhar('Não foi possível identificar a etapa do ELO22. Confira a página.');
+                        return;
+                    }
                 }
 
                 let marcoAjaxContinuar = null;
@@ -1123,9 +1155,12 @@
 
                     const botaoContinuar = await aguardarContinuar(marcoAjaxAdicionar);
                     if (!botaoContinuar) {
-                        falhar('O CAD-ELO não apresentou o botão "Continuar" após adicionar o eleitor.');
+                        falhar('O ELO22 não confirmou a resposta esperada após Adicionar. Confira a tela.');
                         return;
                     }
+
+                    if (!exigirIdentidadeDaTela()) return;
+                    indicador.atualizar('✓ Eleitor adicionado e título confirmado.');
 
                     marcoAjaxContinuar = await clicarContinuar(botaoContinuar);
                     if (marcoAjaxContinuar === null) {
@@ -1133,16 +1168,16 @@
                         return;
                     }
                 } else if (etapa === 'CONTINUAR') {
-                    // Só chega aqui quando o campo do processo NÃO está visível.
-                    // Isso permite retomar uma operação após refresh sem repetir
-                    // o passo inicial.
+                    // Retoma a lista já preenchida (ou uma etapa sem o campo de
+                    // processo) somente se o título continuar confirmado.
+                    if (!exigirIdentidadeDaTela()) return;
                     indicador.atualizar('Retomando automação na etapa Continuar...');
                     marcoAjaxContinuar = await clicarContinuar(encontrarBotaoContinuar());
                     if (marcoAjaxContinuar === null) {
                         falhar('Não foi possível retomar pelo botão "Continuar".');
                         return;
                     }
-                }
+                } else if (!exigirIdentidadeDaTela()) return;
 
                 // Etapa 2: combo ASE.
                 const rotuloASE = await aguardarComboASE(marcoAjaxContinuar);
@@ -1151,11 +1186,15 @@
                     return;
                 }
 
+                if (!exigirIdentidadeDaTela(true)) return;
+
                 const aseOk = await selecionarASE(CODIGO_ASE, rotuloASE);
                 if (!aseOk) {
                     falhar(`Não foi possível selecionar ou confirmar o ASE ${CODIGO_ASE}.`);
                     return;
                 }
+
+                if (!exigirIdentidadeDaTela(true)) return;
 
                 // Etapa 3: Data da Ocorrência.
                 const dataOk = await preencherDataOcorrencia(operacao.data);
@@ -1164,10 +1203,22 @@
                     return;
                 }
 
+                if (!exigirIdentidadeDaTela(true)) return;
+
                 // Etapa 4: complemento, somente depois da Data da Ocorrência.
                 const complementoOk = await preencherComplemento(operacao.complemento);
                 if (!complementoOk) {
                     falhar('Não foi possível preencher e confirmar o complemento. Confira o campo e seu limite de caracteres.');
+                    return;
+                }
+
+                // Revalida os dados após a última atualização AJAX, sem acionar
+                // a confirmação final, que continua sob responsabilidade do usuário.
+                if (!exigirIdentidadeDaTela(true)) return;
+                if (!aseEstaSelecionado(CODIGO_ASE) ||
+                    String(encontrarCampoData()?.value ?? '').trim() !== operacao.data ||
+                    (operacao.complemento?.trim() && encontrarCampoComplemento()?.value !== operacao.complemento)) {
+                    falhar('Algum dado foi alterado durante o processamento. Confira a tela antes de finalizar.');
                     return;
                 }
 
@@ -1181,6 +1232,32 @@
             monitorAjax.destruir();
         }, { once: true });
 
-        executarFluxo();
+        async function iniciarOperacao() {
+            try {
+                // Exclusão mútua entre abas que carreguem o mesmo identificador.
+                // Abas com operações diferentes continuam independentes.
+                if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+                    await navigator.locks.request('ramon-ase-' + idOperacao, { ifAvailable: true }, async (lock) => {
+                        if (!lock) {
+                            falhar('Esta operação está sendo executada em outra aba.');
+                            return;
+                        }
+                        if (!validarOperacao(lerOperacao(idOperacao))) {
+                            falhar('A operação já foi encerrada ou expirou.');
+                            return;
+                        }
+                        await executarFluxo();
+                    });
+                } else {
+                    await executarFluxo();
+                }
+            } catch (erro) {
+                falhar('Não foi possível iniciar a operação. Confira a página.', erro);
+            } finally {
+                monitorAjax.destruir();
+            }
+        }
+
+        iniciarOperacao();
     }
 })();
