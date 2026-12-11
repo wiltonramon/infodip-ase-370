@@ -1,4 +1,4 @@
-# INFODIP → Lançar ASE (ELO22)
+# INFODIP → Lançar ASE 370 (ELO22)
 
 Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no ELO22 a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
 
