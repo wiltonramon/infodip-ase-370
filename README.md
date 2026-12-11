@@ -1,6 +1,6 @@
-# INFODIP → Lançar ASE (CAD-ELO)
+# INFODIP → Lançar ASE (ELO22)
 
-Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no CAD-ELO a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
+Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no ELO22 a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
 
 **Versão:** 2.2.0 | **Autor:** Ramon Machado | **Licença:** MIT
 
@@ -8,7 +8,7 @@ Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Imped
 
 1. Instale um gerenciador de scripts de usuário compatível, como o Tampermonkey.
 2. Acesse a [página do script no Greasy Fork](https://greasyfork.org/pt-BR/scripts/597676-infodip-lan%C3%A7ar-ase-cad-elo) e instale-o.
-3. Acesse o INFODIP e o CAD-ELO com sua conta autorizada.
+3. Acesse o INFODIP e o ELO22 com sua conta autorizada.
 
 Também é possível utilizar o [arquivo JavaScript](infodip-ase-370.user.js) ou a [cópia em texto](infodip-ase-370.user.txt). A versão TXT contém o mesmo código e pode ser copiada para o editor do gerenciador de scripts.
 
@@ -17,16 +17,16 @@ Também é possível utilizar o [arquivo JavaScript](infodip-ase-370.user.js) ou
 - Identifica comunicações de Extinção de Punibilidade no INFODIP.
 - Exibe o botão **Incluir ASE 370** junto ao título eleitoral nas comunicações compatíveis.
 - Captura o título eleitoral e a data da ocorrência, além do complemento quando preenchido.
-- Abre a tela de lançamento no CAD-ELO em uma nova aba.
+- Abre a tela de lançamento no ELO22 em uma nova aba.
 - Preenche o título, aciona **Adicionar** e **Continuar**, seleciona o ASE 370 e preenche a data da ocorrência e o complemento, quando houver.
 - Acompanha as atualizações AJAX do PrimeFaces e valida a disponibilidade dos controles antes de avançar.
 - Isola as operações por aba, permite retomar a automação após recarregamento e sinaliza eventuais falhas.
 
-**O script não executa a confirmação final do lançamento.** Confira os dados, a comunicação de origem e o histórico do eleitor antes de concluir manualmente o procedimento no CAD-ELO.
+**O script não executa a confirmação final do lançamento.** Confira os dados, a comunicação de origem e o histórico do eleitor antes de concluir manualmente o procedimento no ELO22.
 
 ## Requisitos e compatibilidade
 
-- Acesso autorizado aos sistemas INFODIP e CAD-ELO do TSE.
+- Acesso autorizado aos sistemas INFODIP e ELO22 do TSE.
 - Navegador compatível com um gerenciador de scripts que disponibilize as APIs `GM_setValue`, `GM_getValue`, `GM_deleteValue` e `unsafeWindow`.
 - O funcionamento depende da estrutura das páginas dos sistemas e pode exigir adaptações após mudanças de interface.
 
@@ -59,7 +59,7 @@ Ao atualizar o script, incremente o metadado `@version` nas duas cópias e mante
 
 ## Histórico resumido
 
-- **2.2.0:** transferência do complemento preenchido no INFODIP para o CAD-ELO.
+- **2.2.0:** transferência do complemento preenchido no INFODIP para o ELO22.
 - **2.1.1:** botão renomeado para Incluir ASE 370.
 - **2.1:** correção da sequência de eventos e confirmação das etapas.
 - **2.0:** máquina de estados e sincronização com AJAX.
