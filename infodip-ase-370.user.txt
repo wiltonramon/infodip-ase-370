@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         INFODIP - Lançar ASE 370
 // @namespace    ramon.tre-ce.automacao
-// @version      2.3.3
-// @description  Auxilia o lançamento do ASE 370 no ELO22 a partir de comunicações de Extinção de Punibilidade do INFODIP, com transferência de dados e conferência final pelo usuário.
+// @version      2.4.0
+// @description  Auxilia o lançamento do ASE 370 no ELO22 a partir de comunicações de Extinção de Punibilidade do INFODIP, com transferência de dados, seleção do Motivo/Forma e conferência final pelo usuário.
 // @author       Ramon Machado
 // @match        https://infodip.tse.jus.br/infodip/comunicacao/*
 // @match        https://cad-elo.tse.jus.br/gestao-historico-eleitor/paginas/lancar-ase-online/lancar-ase1.xhtml*
@@ -25,10 +25,11 @@
     const URL_ASE = 'https://cad-elo.tse.jus.br/gestao-historico-eleitor/paginas/lancar-ase-online/lancar-ase1.xhtml';
     const CODIGO_ASE = '370';
     const TIPO_COMUNICACAO_ALVO = 'Extinção de Punibilidade';
+    const MOTIVO_ALVO = '1 - EXTINÇÃO DA CAUSA DE RESTRIÇÃO';
 
     const TEMPOS = Object.freeze({
         ETAPA: 20000,
-        OPCAO_ASE: 10000,
+        OPCAO_MENU: 10000,
         ESTABILIDADE_AJAX: 150,
         ESTABILIDADE_SEM_SINAL: 450,
         POLLING_DOM: 200,
@@ -50,6 +51,8 @@
     const ID_CAMPO_PROCESSO = 'formPasso1:processo';
     const ID_TABELA_ELEITORES = 'formPasso1:tabelaEleitores';
     const ID_CAMPO_DATA_ELO22 = 'form:rolagem:dataOcorrencia_input';
+    const ID_CAMPO_MOTIVO_ELO22 = 'form:rolagem:motivo';
+    const ID_OPCAO_MOTIVO_ELO22 = ID_CAMPO_MOTIVO_ELO22 + '_1';
 
     const emInfodip = location.hostname === 'infodip.tse.jus.br';
     const emElo22 = location.hostname === 'cad-elo.tse.jus.br';
@@ -67,6 +70,9 @@
         DATA_PREENCHIDA: 'DATA_PREENCHIDA',
         AGUARDANDO_COMPLEMENTO: 'AGUARDANDO_COMPLEMENTO',
         COMPLEMENTO_PREENCHIDO: 'COMPLEMENTO_PREENCHIDO',
+        AGUARDANDO_MOTIVO: 'AGUARDANDO_MOTIVO',
+        SELECIONANDO_MOTIVO: 'SELECIONANDO_MOTIVO',
+        MOTIVO_SELECIONADO: 'MOTIVO_SELECIONADO',
         CONCLUIDO: 'CONCLUIDO',
         ERRO: 'ERRO'
     });
@@ -744,7 +750,7 @@
             return rotulos.length === 1 ? rotulos[0] : null;
         }
 
-        function obterParteDoASE(rotulo, sufixo) {
+        function obterParteDoMenu(rotulo, sufixo) {
             if (!rotulo || !rotulo.id || !rotulo.id.endsWith('_label')) return null;
             const idBase = rotulo.id.slice(0, -'_label'.length);
             return document.getElementById(idBase + sufixo);
@@ -758,7 +764,7 @@
             if (!rotulo) return false;
 
             const codigoRotulo = extrairCodigoASE(rotulo.textContent);
-            const input = obterParteDoASE(rotulo, '_input');
+            const input = obterParteDoMenu(rotulo, '_input');
             const valor = String(input?.value ?? '').trim();
             const opcao = input?.tagName === 'SELECT' ? input.options?.[input.selectedIndex] : null;
             const codigoOpcao = extrairCodigoASE(opcao?.textContent);
@@ -772,7 +778,7 @@
         }
 
         function encontrarOpcaoASE(codigo, rotulo) {
-            const painel = obterParteDoASE(rotulo, '_panel');
+            const painel = obterParteDoMenu(rotulo, '_panel');
             const itens = Array.from((painel || document).querySelectorAll('li.ui-selectonemenu-item'))
                 .filter((li) => elementoUtilizavel(li) && extrairCodigoASE(li.dataset.label || li.textContent) === codigo);
             return itens.length === 1 ? itens[0] : null;
@@ -784,6 +790,35 @@
 
         function encontrarCampoComplemento() {
             return encontrarCampo(ID_CAMPO_COMPLEMENTO_ELO22);
+        }
+
+        function encontrarRotuloMotivo() {
+            const rotulo = document.getElementById(ID_CAMPO_MOTIVO_ELO22 + '_label');
+            return elementoUtilizavel(rotulo) ? rotulo : null;
+        }
+
+        function textoEhMotivoAlvo(texto) {
+            const normalizar = (valor) => normalizarTexto(valor).replace(/^(\d+)\s*[-–—]\s*/, '$1 - ');
+            return normalizar(texto) === normalizar(MOTIVO_ALVO);
+        }
+
+        function encontrarOpcaoMotivo(rotulo) {
+            const painel = obterParteDoMenu(rotulo, '_panel');
+            const raiz = painel || document;
+            const itens = Array.from(raiz.querySelectorAll(`[id="${ID_OPCAO_MOTIVO_ELO22}"]`))
+                .filter((item) => item.tagName === 'LI' && elementoUtilizavel(item) &&
+                    textoEhMotivoAlvo(item.textContent) &&
+                    (!item.dataset.label || textoEhMotivoAlvo(item.dataset.label)));
+            return itens.length === 1 ? itens[0] : null;
+        }
+
+        function motivoEstaSelecionado(rotulo = encontrarRotuloMotivo()) {
+            if (!rotulo || !textoEhMotivoAlvo(rotulo.textContent)) return false;
+            const input = obterParteDoMenu(rotulo, '_input');
+            const opcao = input?.tagName === 'SELECT' ? input.options?.[input.selectedIndex] : null;
+            // Quando o componente disponibiliza uma seleção nativa, ela precisa
+            // existir e concordar com o rótulo, não apenas com o código exibido.
+            return input?.tagName !== 'SELECT' || Boolean(opcao && textoEhMotivoAlvo(opcao.textContent));
         }
 
         // A identidade só é considerada confirmada a partir de título exibido
@@ -1038,22 +1073,23 @@
             return ok ? encontrarRotuloASE() : null;
         }
 
-        async function selecionarASE(codigo, rotuloRecebido) {
-            const rotulo = encontrarRotuloASE() || rotuloRecebido;
+        async function selecionarOpcaoMenu({ rotuloRecebido, localizarRotulo, localizarOpcao, estaSelecionado,
+            estadoSelecionando, estadoSelecionado, mensagemSelecionando, mensagemJaSelecionado, mensagemSelecionado }) {
+            const rotulo = localizarRotulo() || rotuloRecebido;
             if (!elementoUtilizavel(rotulo)) return false;
 
-            if (aseEstaSelecionado(codigo, rotulo)) {
-                transicionar(ESTADOS.ASE_SELECIONADO, `✓ ASE ${codigo} já está selecionado.`);
+            if (estaSelecionado(rotulo)) {
+                transicionar(estadoSelecionado, mensagemJaSelecionado);
                 return true;
             }
 
-            transicionar(ESTADOS.SELECIONANDO_ASE, `Selecionando ASE ${codigo}...`);
+            transicionar(estadoSelecionando, mensagemSelecionando);
 
             rotulo.click();
 
             const opcao = await aguardarCondicao(
-                () => encontrarOpcaoASE(codigo, encontrarRotuloASE() || rotulo),
-                { timeoutMs: TEMPOS.OPCAO_ASE }
+                () => localizarOpcao(localizarRotulo() || rotulo),
+                { timeoutMs: TEMPOS.OPCAO_MENU }
             );
 
             if (!elementoUtilizavel(opcao)) return false;
@@ -1064,10 +1100,41 @@
 
             // A seleção e a estabilidade da fila são aguardadas em uma só etapa.
             if (!await aguardarEstabilidadeAjax(TEMPOS.ETAPA, marco,
-                () => aseEstaSelecionado(codigo))) return false;
+                () => estaSelecionado(localizarRotulo()))) return false;
 
-            transicionar(ESTADOS.ASE_SELECIONADO, `✓ ASE ${codigo} selecionado.`);
+            transicionar(estadoSelecionado, mensagemSelecionado);
             return true;
+        }
+
+        function selecionarASE(codigo, rotuloRecebido) {
+            return selecionarOpcaoMenu({
+                rotuloRecebido,
+                localizarRotulo: encontrarRotuloASE,
+                localizarOpcao: (rotulo) => encontrarOpcaoASE(codigo, rotulo),
+                estaSelecionado: (rotulo) => aseEstaSelecionado(codigo, rotulo),
+                estadoSelecionando: ESTADOS.SELECIONANDO_ASE,
+                estadoSelecionado: ESTADOS.ASE_SELECIONADO,
+                mensagemSelecionando: `Selecionando ASE ${codigo}...`,
+                mensagemJaSelecionado: `✓ ASE ${codigo} já está selecionado.`,
+                mensagemSelecionado: `✓ ASE ${codigo} selecionado.`
+            });
+        }
+
+        async function selecionarMotivo() {
+            transicionar(ESTADOS.AGUARDANDO_MOTIVO, 'Aguardando campo Motivo/Forma...');
+            const rotulo = await aguardarCondicao(encontrarRotuloMotivo);
+            if (!rotulo || !exigirIdentidadeDaTela(true)) return false;
+            return selecionarOpcaoMenu({
+                rotuloRecebido: rotulo,
+                localizarRotulo: encontrarRotuloMotivo,
+                localizarOpcao: encontrarOpcaoMotivo,
+                estaSelecionado: motivoEstaSelecionado,
+                estadoSelecionando: ESTADOS.SELECIONANDO_MOTIVO,
+                estadoSelecionado: ESTADOS.MOTIVO_SELECIONADO,
+                mensagemSelecionando: 'Selecionando Motivo/Forma...',
+                mensagemJaSelecionado: '✓ Motivo/Forma já está selecionado.',
+                mensagemSelecionado: '✓ Motivo/Forma selecionado.'
+            });
         }
 
         async function preencherDataOcorrencia(valor) {
@@ -1212,10 +1279,23 @@
                     return;
                 }
 
+                // Etapa 5: Motivo/Forma, somente após a data e o complemento.
+                if (!exigirIdentidadeDaTela(true)) return;
+                if (!aseEstaSelecionado(CODIGO_ASE)) {
+                    falhar('O ASE deixou de estar confirmado. Confira a seleção antes de prosseguir.');
+                    return;
+                }
+                const motivoOk = await selecionarMotivo();
+                if (!motivoOk) {
+                    falhar('Não foi possível selecionar ou confirmar o Motivo/Forma: ' + MOTIVO_ALVO + '.');
+                    return;
+                }
+
                 // Revalida os dados após a última atualização AJAX, sem acionar
                 // a confirmação final, que continua sob responsabilidade do usuário.
                 if (!exigirIdentidadeDaTela(true)) return;
                 if (!aseEstaSelecionado(CODIGO_ASE) ||
+                    !motivoEstaSelecionado() ||
                     String(encontrarCampoData()?.value ?? '').trim() !== operacao.data ||
                     (operacao.complemento?.trim() && encontrarCampoComplemento()?.value !== operacao.complemento)) {
                     falhar('Algum dado foi alterado durante o processamento. Confira a tela antes de finalizar.');

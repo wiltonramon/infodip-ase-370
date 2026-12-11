@@ -2,7 +2,7 @@
 
 Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no ELO22 a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
 
-**Versão:** 2.3.3 | **Autor:** Ramon Machado | **Licença:** MIT
+**Versão:** 2.4.0 | **Autor:** Ramon Machado | **Licença:** MIT
 
 ## Instalação
 
@@ -19,6 +19,7 @@ Também é possível utilizar o [arquivo JavaScript](infodip-ase-370.user.js) ou
 - Captura o título eleitoral e a data da ocorrência, além do complemento quando preenchido.
 - Abre a tela de lançamento no ELO22 em uma nova aba.
 - Preenche o título, aciona **Adicionar** e **Continuar**, seleciona o ASE 370 e preenche a data da ocorrência e o complemento, quando houver.
+- Após o complemento, seleciona o **Motivo/Forma: 1 - EXTINÇÃO DA CAUSA DE RESTRIÇÃO**, com conferência da opção selecionada.
 - Acompanha as atualizações AJAX do PrimeFaces e valida a disponibilidade dos controles antes de avançar.
 - Isola as operações por aba e utiliza bloqueio de execução para o mesmo identificador quando o navegador oferece a API Web Locks.
 - Valida a associação dos dados da comunicação, a data da ocorrência e o título eleitoral exibido pelo ELO22 antes de prosseguir ou retomar uma operação.
@@ -76,6 +77,7 @@ Ao atualizar o script, incremente o metadado `@version` nas duas cópias e mante
 
 ## Histórico resumido
 
+- **2.4.0:** seleção automática do Motivo/Forma 1 (Extinção da Causa de Restrição) após o complemento, reutilizando a sincronização do seletor ASE e preservando a confirmação final manual.
 - **2.3.3:** validação de consistência entre o código exibido e a opção nativa do seletor ASE, impedindo a conclusão quando os códigos divergem, sem alterar as esperas do fluxo normal.
 - **2.3.2:** redução das esperas redundantes no ELO22; avanço condicionado à resposta AJAX e ao estado confirmado dos elementos; preservação da espera de segurança no fallback sem eventos.
 - **2.3.1:** reconhecimento da coluna Inscrição da grade de eleitores do primeiro passo do ELO22 e retomada segura quando o eleitor correto já está adicionado.
