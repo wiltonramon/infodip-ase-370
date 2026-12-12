@@ -281,7 +281,7 @@ function prepararElo(opcoes = {}) {
 
 test('metadados: nome, versão, licença e namespace', () => {
     assert.match(fonte,/^\/\/ @name\s+INFODIP - Lançar ASE 370$/m);
-    assert.match(fonte,/^\/\/ @version\s+2\.4\.0$/m);
+    assert.match(fonte,/^\/\/ @version\s+2\.4\.1$/m);
     assert.match(fonte,/^\/\/ @namespace\s+ramon\.tre-ce\.automacao$/m);
     assert.match(fonte,/^\/\/ @license\s+MIT$/m);
 });

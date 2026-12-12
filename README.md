@@ -2,7 +2,7 @@
 
 Script de usuário para auxiliar o lançamento do **ASE 370 (Cessação do Impedimento/Suspensão)** no ELO22 a partir de comunicações de **Extinção de Punibilidade** do INFODIP.
 
-**Versão:** 2.4.0 | **Autor:** Ramon Machado | **Licença:** MIT
+**Versão:** 2.4.1 | **Autor:** Ramon Machado | **Licença:** MIT
 
 ## Instalação
 
@@ -77,6 +77,7 @@ Ao atualizar o script, incremente o metadado `@version` nas duas cópias e mante
 
 ## Histórico resumido
 
+- **2.4.1:** dica de primeiro uso no botão Incluir ASE 370 com o caminho para Gerenciar ASE no ELO22.
 - **2.4.0:** seleção automática do Motivo/Forma 1 (Extinção da Causa de Restrição) após o complemento, reutilizando a sincronização do seletor ASE e preservando a confirmação final manual.
 - **2.3.3:** validação de consistência entre o código exibido e a opção nativa do seletor ASE, impedindo a conclusão quando os códigos divergem, sem alterar as esperas do fluxo normal.
 - **2.3.2:** redução das esperas redundantes no ELO22; avanço condicionado à resposta AJAX e ao estado confirmado dos elementos; preservação da espera de segurança no fallback sem eventos.

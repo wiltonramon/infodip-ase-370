@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         INFODIP - Lançar ASE 370
 // @namespace    ramon.tre-ce.automacao
-// @version      2.4.0
+// @version      2.4.1
 // @description  Auxilia o lançamento do ASE 370 no ELO22 a partir de comunicações de Extinção de Punibilidade do INFODIP, com transferência de dados, seleção do Motivo/Forma e conferência final pelo usuário.
 // @author       Ramon Machado
 // @match        https://infodip.tse.jus.br/infodip/comunicacao/*
@@ -256,7 +256,7 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = 'Incluir ASE 370';
-            btn.title = 'Abrir Lançar ASE no ELO22';
+            btn.title = 'Antes do primeiro uso, abra o gerenciador de ASE na barra de menus do ELO22:\nControle → ASE → Gerenciar ASE.\nDepois disso, a automação estará pronta para uso.';
             btn.dataset.ramonAseBotao = '1';
 
             Object.assign(btn.style, {
